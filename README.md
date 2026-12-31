@@ -3,6 +3,7 @@
   <h1>PromptVault</h1>
   <p>A single-page system prompt manager for curating system prompts, Agent Skills, and subagents in the browser.</p>
   <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&amp;weight=600&amp;size=22&amp;pause=1000&amp;color=38BDF8&amp;center=true&amp;vCenter=true&amp;width=600&amp;lines=Manage+system+prompts%2C+skills%2C+and+subagents;Copy+ready-to-use+SKILL.md+and+subagent+files;Send+prompts+to+your+chosen+LLM+chat" alt="Typing tagline: manage system prompts, skills and subagents; copy SKILL.md and subagent files; send prompts to your chosen LLM chat" />
+  <br>
   <img src="https://skillicons.dev/icons?i=html,react,js,materialui&amp;theme=light" alt="Technologies: HTML, React, JavaScript, Material UI" />
 </div>
 
