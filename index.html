@@ -1,0 +1,2348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PromptVault — System Prompt Manager</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+  <!-- Google Material Icons -->
+  <link
+    href="https://fonts.googleapis.com/icon?family=Material+Icons+Round"
+    rel="stylesheet"
+  />
+
+  <!-- React 18 UMD -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+  <!-- Emotion (peer dependency for MUI v5 UMD) -->
+  <script crossorigin src="https://unpkg.com/@emotion/react@11.11.4/dist/emotion-react.umd.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@emotion/styled@11.11.5/dist/emotion-styled.umd.min.js"></script>
+
+  <!-- Material UI v5 UMD -->
+  <script crossorigin src="https://unpkg.com/@mui/material@5.15.15/umd/material-ui.production.min.js"></script>
+
+  <!-- Babel Standalone for in-browser JSX -->
+  <script crossorigin src="https://unpkg.com/@babel/standalone@7.24.4/babel.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #0A0A0C;
+      color: #F4F4F5;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    /* Minimal native-style desktop scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    .mono {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .line-clamp-3 {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .material-icons-round {
+      font-size: 20px;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script>
+    window.LLMTargets = (function () {
+      const PLACEHOLDER = 'IL_TUO_PROMPT';
+
+      const DEFAULT_TEXT = [
+        'DUCK_AI:        https://duck.ai/chat?q=IL_TUO_PROMPT',
+        'BRAVE:          https://search.brave.com/ask?q=IL_TUO_PROMPT',
+        'CHATGPT:        https://chatgpt.com/?q=IL_TUO_PROMPT',
+        'GOOGLE-SEARCH:  https://www.google.com/search?udm=50&q=IL_TUO_PROMPT',
+        'PERPLEXITY:     https://www.perplexity.ai/search?q=IL_TUO_PROMPT',
+        'CLAUDE:         https://claude.ai/new?q=IL_TUO_PROMPT'
+      ].join('\n');
+
+      let targets = [];
+      let loaded = false;
+
+      function isSafeUrl(value) {
+        try {
+          const url = new URL(value);
+          return url.protocol === 'http:' || url.protocol === 'https:';
+        } catch (err) {
+          return false;
+        }
+      }
+
+      // Parses "NOME: URL" lines (the LLM-url file format). URLs without the
+      // placeholder are kept but never used to build a URL.
+      function parse(text) {
+        const list = [];
+        const seen = new Set();
+        for (const line of String(text || '').split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          const idx = trimmed.indexOf(':');
+          if (idx <= 0) continue;
+          const name = trimmed.slice(0, idx).trim();
+          const url = trimmed.slice(idx + 1).trim();
+          if (!name || !url || seen.has(name) || !isSafeUrl(url)) continue;
+          seen.add(name);
+          list.push({ name, url });
+        }
+        return list;
+      }
+
+      function findTarget(name) {
+        return targets.find(target => target.name === name) || targets[0];
+      }
+
+      async function load() {
+        try {
+          const res = await fetch('LLM-url', { cache: 'no-store' });
+          if (res.ok) {
+            const parsed = parse(await res.text());
+            if (parsed.length) {
+              targets = parsed;
+              loaded = true;
+              return getTargets();
+            }
+          }
+        } catch (err) { /* file:// o CORS: usa i default */ }
+        loaded = true;
+        return getTargets();
+      }
+
+      function getTargets() {
+        return targets.slice();
+      }
+
+      function buildUrl(name, prompt) {
+        const target = findTarget(name);
+        if (!target || !target.url.includes(PLACEHOLDER)) return null;
+        return target.url.split(PLACEHOLDER).join(encodeURIComponent(prompt || ''));
+      }
+
+      // Base URL for the clipboard fallback: removes only query parameters
+      // that contain the prompt placeholder, preserving the others.
+      function buildBaseUrl(name) {
+        const target = findTarget(name);
+        if (!target || !target.url.includes(PLACEHOLDER)) return null;
+        try {
+          const url = new URL(target.url);
+          let removed = false;
+          for (const key of Array.from(new Set(url.searchParams.keys()))) {
+            const values = url.searchParams.getAll(key);
+            if (!values.some(value => value.includes(PLACEHOLDER))) continue;
+            url.searchParams.delete(key);
+            values.filter(value => !value.includes(PLACEHOLDER)).forEach(value => url.searchParams.append(key, value));
+            removed = true;
+          }
+          return removed ? url.toString() : null;
+        } catch (err) {
+          return null;
+        }
+      }
+
+      // Built-in defaults are available before the optional file finishes loading.
+      targets = parse(DEFAULT_TEXT);
+
+      return { load, getTargets, buildUrl, buildBaseUrl, parse };
+    })();
+  </script>
+
+  <script type="text/babel">
+    const {
+      useState,
+      useEffect,
+      useMemo,
+      useRef,
+      useCallback
+    } = React;
+
+    const {
+      ThemeProvider,
+      createTheme,
+      CssBaseline,
+      Box,
+      AppBar,
+      Toolbar,
+      Typography,
+      IconButton,
+      Button,
+      Fab,
+      Drawer,
+      List,
+      ListItemButton,
+      ListItemIcon,
+      ListItemText,
+      Divider,
+      Grid,
+      Card,
+      CardContent,
+      CardActions,
+      Chip,
+      TextField,
+      InputAdornment,
+      Dialog,
+      DialogTitle,
+      DialogContent,
+      DialogActions,
+      FormControl,
+      InputLabel,
+      Select,
+      MenuItem,
+      Snackbar,
+      Alert,
+      Paper,
+      Tooltip,
+      Stack,
+      useMediaQuery,
+      useTheme,
+      Collapse,
+      Slide,
+      Switch,
+      FormControlLabel
+    } = MaterialUI;
+
+    // ---------------------------------------------------------
+    // 1. DESIGN SYSTEM: Material UI Dark Minimale (Linear/Android 15)
+    // ---------------------------------------------------------
+    const DRAWER_WIDTH = 250;
+    const LLM_TARGET_STORAGE_KEY = 'promptvault.llmTarget';
+    const MAX_LLM_URL_LENGTH = 6000;
+
+    const CATEGORIES = ['Coding', 'UI/UX', 'Writing', 'Marketing', 'System'];
+    const MODELS = [
+      'Inherit',
+      'Claude Opus 5.6',
+      'GPT-6.3 Astra',
+      'Claude Fable 5.2',
+      'Gemini 4 Neon',
+      'GPT-6.2 Astra',
+      'Claude Sonnet 5.6',
+      'Gemini 4 Carbon',
+      'Gemini Helium',
+      'GPT-6.2 Sol',
+      'GPT-6 Astra'
+    ];
+
+    const CATEGORY_META = {
+      Coding: { icon: 'code', color: '#818CF8' },
+      'UI/UX': { icon: 'palette', color: '#F472B6' },
+      Writing: { icon: 'edit_note', color: '#34D399' },
+      Marketing: { icon: 'campaign', color: '#FBBF24' },
+      System: { icon: 'memory', color: '#38BDF8' }
+    };
+
+    const promptVaultTheme = createTheme({
+      palette: {
+        mode: 'dark',
+        background: {
+          default: '#0A0A0C',
+          paper: '#131316'
+        },
+        primary: {
+          main: '#818CF8',
+          light: '#A5B4FC',
+          dark: '#6366F1',
+          contrastText: '#0A0A0C'
+        },
+        secondary: {
+          main: '#A1A1AA'
+        },
+        text: {
+          primary: '#F4F4F5',
+          secondary: '#A1A1AA'
+        },
+        divider: 'rgba(255, 255, 255, 0.08)',
+        success: {
+          main: '#34D399'
+        },
+        error: {
+          main: '#F87171'
+        }
+      },
+      shape: {
+        borderRadius: 12
+      },
+      typography: {
+        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+        button: {
+          textTransform: 'none',
+          fontWeight: 500
+        },
+        h6: {
+          fontWeight: 600,
+          letterSpacing: '-0.02em'
+        }
+      },
+      components: {
+        MuiCssBaseline: {
+          styleOverrides: {
+            body: {
+              backgroundColor: '#0A0A0C',
+              color: '#F4F4F5'
+            }
+          }
+        },
+        MuiPaper: {
+          defaultProps: {
+            elevation: 0
+          },
+          styleOverrides: {
+            root: {
+              backgroundImage: 'none',
+              border: '1px solid rgba(255, 255, 255, 0.08)'
+            }
+          }
+        },
+        MuiCard: {
+          defaultProps: {
+            elevation: 0
+          },
+          styleOverrides: {
+            root: {
+              backgroundColor: '#131316',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: 12,
+              transition: 'border-color 180ms ease, background-color 180ms ease, transform 180ms ease',
+              '&:hover': {
+                borderColor: 'rgba(129, 140, 248, 0.35)',
+                backgroundColor: '#16161A'
+              }
+            }
+          }
+        },
+        MuiButton: {
+          styleOverrides: {
+            root: {
+              borderRadius: 10,
+              boxShadow: 'none',
+              '&:hover': {
+                boxShadow: 'none'
+              }
+            },
+            containedPrimary: {
+              backgroundColor: '#818CF8',
+              color: '#0A0A0C',
+              fontWeight: 600,
+              '&:hover': {
+                backgroundColor: '#98A2FA'
+              }
+            }
+          }
+        },
+        MuiOutlinedInput: {
+          styleOverrides: {
+            root: {
+              borderRadius: 12,
+              backgroundColor: '#0F0F12',
+              '& fieldset': {
+                borderColor: 'rgba(255, 255, 255, 0.08)'
+              },
+              '&:hover fieldset': {
+                borderColor: 'rgba(255, 255, 255, 0.18)'
+              },
+              '&.Mui-focused fieldset': {
+                borderColor: '#818CF8',
+                borderWidth: '1px'
+              }
+            }
+          }
+        },
+        MuiChip: {
+          styleOverrides: {
+            root: {
+              borderRadius: 8,
+              fontWeight: 500,
+              fontSize: '0.75rem'
+            }
+          }
+        },
+        MuiDialog: {
+          styleOverrides: {
+            paper: {
+              backgroundColor: '#131316',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              backgroundImage: 'none'
+            }
+          }
+        },
+        MuiDrawer: {
+          styleOverrides: {
+            paper: {
+              border: 'none',
+              borderRight: '1px solid rgba(255, 255, 255, 0.08)',
+              backgroundColor: '#0E0E11'
+            }
+          }
+        }
+      }
+    });
+
+    // ---------------------------------------------------------
+    // 2. EXTERNAL DATA (data.json)
+    // ---------------------------------------------------------
+    const DATA_URL = './data.json';
+
+    // Normalize a list while preserving prompt/skill/subagent specific fields
+    function normalizeItems(list, prefix) {
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter(item => item && typeof item === 'object')
+        .map((item, idx) => ({
+          ...item,
+          id: item.id || `${prefix}-${Date.now()}-${idx}`,
+          title: typeof item.title === 'string' && item.title.trim()
+            ? item.title
+            : (typeof item.name === 'string' ? item.name : 'Untitled'),
+          category: CATEGORIES.includes(item.category) ? item.category : 'System',
+          model: MODELS.includes(item.model) ? item.model : (prefix === 'a' ? 'Inherit' : 'Universal'),
+          tags: Array.isArray(item.tags) ? item.tags : [],
+          favorite: Boolean(item.favorite),
+          content: typeof item.content === 'string' ? item.content : '',
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now()
+        }));
+    }
+
+    // Supports both { prompts, skills, subagents } and the legacy array-of-prompts format
+    function normalizeVaultData(parsed) {
+      if (Array.isArray(parsed)) {
+        return { prompts: normalizeItems(parsed, 'p'), skills: [], subagents: [] };
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Invalid data format');
+      }
+      return {
+        prompts: normalizeItems(parsed.prompts, 'p'),
+        skills: normalizeItems(parsed.skills, 's'),
+        subagents: normalizeItems(parsed.subagents, 'a')
+      };
+    }
+
+    // Helper to format a Skill as SKILL.md (Agent Skills / Pi)
+    function formatSkillMarkdown(skill) {
+      const name = (skill.name || skill.title || 'skill')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'skill';
+      const lines = [
+        '---',
+        `name: ${name}`,
+        `description: ${skill.description || skill.title || 'Custom skill.'}`
+      ];
+      if (skill.license) lines.push(`license: ${skill.license}`);
+      if (skill.compatibility) lines.push(`compatibility: ${skill.compatibility}`);
+      if (skill.disableModelInvocation) lines.push('disable-model-invocation: true');
+      lines.push('---', '', skill.content || '');
+      return lines.join('\n');
+    }
+
+    // Helper to format a Subagent as Markdown with frontmatter (pi-subagents)
+    function formatSubagentMarkdown(agent) {
+      const name = (agent.name || agent.title || 'subagent')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'subagent';
+      const lines = [
+        '---',
+        `name: ${name}`,
+        `description: ${agent.description || agent.title || 'Custom subagent.'}`
+      ];
+      if (agent.model && agent.model !== 'Universal' && agent.model !== 'Inherit') lines.push(`model: ${agent.model}`);
+      if (agent.thinking) lines.push(`thinking: ${agent.thinking}`);
+      if (agent.tools) lines.push(`tools: ${agent.tools}`);
+      if (agent.defaultContext) lines.push(`defaultContext: ${agent.defaultContext}`);
+      if (agent.acceptanceRole) lines.push(`acceptanceRole: ${agent.acceptanceRole}`);
+      if (typeof agent.async === 'boolean') lines.push(`async: ${agent.async}`);
+      lines.push('---', '', agent.content || '');
+      return lines.join('\n');
+    }
+
+    // ---------------------------------------------------------
+    // 3. MATERIAL ICON COMPONENT
+    // ---------------------------------------------------------
+    const MatIcon = ({ name, sx = {} }) => (
+      <span className="material-icons-round" style={{ display: 'inline-flex', alignItems: 'center', ...sx }}>
+        {name}
+      </span>
+    );
+
+    // ---------------------------------------------------------
+    // 4. FULL-SCREEN MOBILE DIALOG TRANSITION
+    // ---------------------------------------------------------
+    const TransitionUp = React.forwardRef(function Transition(props, ref) {
+      return <Slide direction="up" ref={ref} {...props} />;
+    });
+
+    // ---------------------------------------------------------
+    // 5. COPY TO CLIPBOARD (iFrame / Desktop / Mobile compatible)
+    // ---------------------------------------------------------
+    async function copyToClipboard(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (err) {
+        // Fallback below
+      }
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.left = '-9999px';
+        textarea.style.top = '-9999px';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return ok;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function readSavedLlmTarget() {
+      try {
+        return window.localStorage.getItem(LLM_TARGET_STORAGE_KEY) || '';
+      } catch (err) {
+        return '';
+      }
+    }
+
+    // Opens the tab synchronously in the click handler so popup blockers allow it.
+    // The caller navigates it later, which is needed by the clipboard fallback.
+    function openBlankTab() {
+      const tab = window.open('about:blank', '_blank');
+      if (!tab) return null;
+      try { tab.opener = null; } catch (err) { /* ignore */ }
+      return tab;
+    }
+
+    function navigateTab(tab, url) {
+      try {
+        tab.location.replace(url);
+      } catch (err) {
+        try { tab.location.href = url; } catch (nestedErr) { /* ignore */ }
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 6. MUI PROMPT CARD
+    // ---------------------------------------------------------
+    function PromptCard({ prompt, onCopy, onSend, sendTargetName, onEdit, onDelete, onToggleFavorite, isMobile }) {
+      const catMeta = CATEGORY_META[prompt.category] || { icon: 'label', color: '#818CF8' };
+      const isSkill = prompt._type === 'skill' || (prompt.id && prompt.id.startsWith('s-'));
+      const isSubagent = prompt._type === 'subagent' || (prompt.id && prompt.id.startsWith('a-'));
+
+      return (
+        <Card sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+          <CardContent sx={{ flexGrow: 1, pb: 1.5, pt: 2, px: 2.25 }}>
+            {/* Card Header: Category + Model + Skill/Subagent Badge + Favorite */}
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, mb: 1.25 }}>
+              <Stack direction="row" spacing={0.75} sx={{ flexWrap: 'wrap', gap: 0.75 }}>
+                <Chip
+                  size="small"
+                  label={prompt.category}
+                  sx={{
+                    backgroundColor: `${catMeta.color}18`,
+                    color: catMeta.color,
+                    border: `1px solid ${catMeta.color}30`,
+                    height: 24
+                  }}
+                />
+                {isSubagent && (
+                  <Chip
+                    size="small"
+                    label={prompt.model}
+                    variant="outlined"
+                    sx={{
+                      borderColor: 'rgba(255, 255, 255, 0.12)',
+                      color: 'text.secondary',
+                      height: 24
+                    }}
+                  />
+                )}
+                {isSkill && prompt.disableModelInvocation && (
+                  <Chip
+                    size="small"
+                    label="Only /skill:"
+                    sx={{
+                      backgroundColor: 'rgba(251, 191, 36, 0.14)',
+                      color: '#FBBF24',
+                      border: '1px solid rgba(251, 191, 36, 0.3)',
+                      height: 24
+                    }}
+                  />
+                )}
+                {isSubagent && prompt.defaultContext && (
+                  <Chip
+                    size="small"
+                    label={prompt.defaultContext}
+                    sx={{
+                      backgroundColor: prompt.defaultContext === 'fork' ? 'rgba(244, 114, 182, 0.14)' : 'rgba(52, 211, 153, 0.14)',
+                      color: prompt.defaultContext === 'fork' ? '#F472B6' : '#34D399',
+                      border: prompt.defaultContext === 'fork' ? '1px solid rgba(244, 114, 182, 0.3)' : '1px solid rgba(52, 211, 153, 0.3)',
+                      height: 24
+                    }}
+                  />
+                )}
+                {isSubagent && prompt.acceptanceRole && (
+                  <Chip
+                    size="small"
+                    label={prompt.acceptanceRole}
+                    variant="outlined"
+                    sx={{
+                      borderColor: 'rgba(255, 255, 255, 0.16)',
+                      color: 'text.secondary',
+                      height: 24
+                    }}
+                  />
+                )}
+              </Stack>
+
+              <Tooltip title={prompt.favorite ? 'Remove from favorites' : 'Add to favorites'}>
+                <IconButton
+                  size="small"
+                  onClick={() => onToggleFavorite(prompt.id)}
+                  aria-label="Favorite"
+                  sx={{
+                    color: prompt.favorite ? '#FBBF24' : 'text.secondary',
+                    minWidth: isMobile ? 40 : 32,
+                    minHeight: isMobile ? 40 : 32,
+                    mt: -0.5,
+                    mr: -0.5
+                  }}
+                >
+                  <MatIcon name={prompt.favorite ? 'star' : 'star_outline'} />
+                </IconButton>
+              </Tooltip>
+            </Box>
+
+            {/* Prompt Title */}
+            <Typography
+              variant="subtitle1"
+              sx={{
+                fontWeight: 600,
+                color: 'text.primary',
+                lineHeight: 1.3,
+                mb: (isSkill || isSubagent) && prompt.name ? 0.5 : 1,
+                fontSize: '1rem'
+              }}
+            >
+              {prompt.title}
+            </Typography>
+
+            {/* /skill:name command for Skills */}
+            {isSkill && prompt.name && (
+              <Typography
+                variant="caption"
+                className="mono"
+                sx={{
+                  display: 'inline-block',
+                  color: '#38BDF8',
+                  backgroundColor: 'rgba(56, 189, 248, 0.1)',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                  borderRadius: 1,
+                  px: 0.75,
+                  py: 0.2,
+                  mb: 1,
+                  fontSize: '0.72rem'
+                }}
+              >
+                /skill:{prompt.name}
+              </Typography>
+            )}
+
+            {/* .md file identifier for Subagents */}
+            {isSubagent && prompt.name && (
+              <Typography
+                variant="caption"
+                className="mono"
+                sx={{
+                  display: 'inline-block',
+                  color: '#34D399',
+                  backgroundColor: 'rgba(52, 211, 153, 0.1)',
+                  border: '1px solid rgba(52, 211, 153, 0.25)',
+                  borderRadius: 1,
+                  px: 0.75,
+                  py: 0.2,
+                  mb: 1,
+                  fontSize: '0.72rem'
+                }}
+              >
+                {prompt.name}.md
+              </Typography>
+            )}
+
+            {/* Routing description for Skills and Subagents */}
+            {(isSkill || isSubagent) && prompt.description && (
+              <Typography
+                variant="body2"
+                sx={{
+                  color: 'text.secondary',
+                  fontSize: '0.8rem',
+                  lineHeight: 1.45,
+                  mb: 1.1
+                }}
+              >
+                {prompt.description}
+              </Typography>
+            )}
+
+            {/* Monospace preview (max 3 lines) */}
+            <Box
+              sx={{
+                backgroundColor: '#0A0A0C',
+                border: '1px solid rgba(255, 255, 255, 0.06)',
+                borderRadius: 2,
+                p: 1.25,
+                mb: 1.25
+              }}
+            >
+              <Typography
+                className="mono line-clamp-3"
+                variant="body2"
+                sx={{
+                  fontSize: '0.78rem',
+                  lineHeight: 1.55,
+                  color: '#D4D4D8',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word'
+                }}
+              >
+                {prompt.content}
+              </Typography>
+            </Box>
+
+            {/* Secondary tags */}
+            {prompt.tags && prompt.tags.length > 0 && (
+              <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+                {prompt.tags.slice(0, 4).map((tag, idx) => (
+                  <Typography
+                    key={idx}
+                    variant="caption"
+                    className="mono"
+                    sx={{ color: 'text.secondary', fontSize: '0.7rem', mr: 0.5 }}
+                  >
+                    #{tag}
+                  </Typography>
+                ))}
+              </Stack>
+            )}
+          </CardContent>
+
+          <Divider sx={{ borderColor: 'rgba(255, 255, 255, 0.06)' }} />
+
+          {/* Quick Actions: Copy, Send, Edit, Delete */}
+          <CardActions
+            sx={{
+              px: 1.5,
+              py: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1
+            }}
+          >
+            <Stack direction="row" spacing={0.75} sx={{ flexGrow: isMobile ? 1 : 0 }}>
+              <Button
+                variant="contained"
+                color="primary"
+                size={isMobile ? 'medium' : 'small'}
+                startIcon={<MatIcon name="content_copy" sx={{ fontSize: 17 }} />}
+                onClick={() => onCopy(prompt)}
+                sx={{
+                  minHeight: isMobile ? 48 : 34,
+                  px: isMobile ? 1.5 : 1.75,
+                  flexGrow: isMobile ? 1 : 0
+                }}
+              >
+                Copy
+              </Button>
+
+              {!isSkill && !isSubagent && (
+                <Tooltip title={sendTargetName ? `Send to ${sendTargetName}` : 'Choose a destination in Settings'}>
+                  <span style={{ display: 'inline-flex', flexGrow: isMobile ? 1 : 0 }}>
+                    <Button
+                      variant="outlined"
+                      color="primary"
+                      size={isMobile ? 'medium' : 'small'}
+                      startIcon={<MatIcon name="send" sx={{ fontSize: 17 }} />}
+                      onClick={() => onSend(prompt)}
+                      disabled={!sendTargetName}
+                      sx={{
+                        minHeight: isMobile ? 48 : 34,
+                        px: isMobile ? 1.5 : 1.75,
+                        flexGrow: 1,
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      Send
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+            </Stack>
+
+            <Stack direction="row" spacing={0.5}>
+              <Tooltip title="Edit prompt">
+                <IconButton
+                  onClick={() => onEdit(prompt)}
+                  aria-label="Edit"
+                  sx={{
+                    color: 'text.secondary',
+                    minWidth: isMobile ? 48 : 34,
+                    minHeight: isMobile ? 48 : 34,
+                    '&:hover': { color: 'text.primary', backgroundColor: 'rgba(255,255,255,0.06)' }
+                  }}
+                >
+                  <MatIcon name="edit" sx={{ fontSize: 19 }} />
+                </IconButton>
+              </Tooltip>
+
+              <Tooltip title="Delete prompt">
+                <IconButton
+                  onClick={() => onDelete(prompt)}
+                  aria-label="Delete"
+                  sx={{
+                    color: 'text.secondary',
+                    minWidth: isMobile ? 48 : 34,
+                    minHeight: isMobile ? 48 : 34,
+                    '&:hover': { color: 'error.main', backgroundColor: 'rgba(248,113,113,0.1)' }
+                  }}
+                >
+                  <MatIcon name="delete_outline" sx={{ fontSize: 19 }} />
+                </IconButton>
+              </Tooltip>
+            </Stack>
+          </CardActions>
+        </Card>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 7. EDITOR DIALOG (Full-Screen on Mobile, Centered on Desktop)
+    // ---------------------------------------------------------
+    function PromptEditorDialog({ open, initialPrompt, itemType = 'prompt', onClose, onSave, isMobile }) {
+      const [title, setTitle] = useState('');
+      const [skillName, setSkillName] = useState('');
+      const [description, setDescription] = useState('');
+      const [license, setLicense] = useState('MIT');
+      const [compatibility, setCompatibility] = useState('');
+      const [disableModelInvocation, setDisableModelInvocation] = useState(false);
+      // Subagent-specific fields (pi-subagents)
+      const [agentTools, setAgentTools] = useState('read, grep, find, ls');
+      const [agentThinking, setAgentThinking] = useState('medium');
+      const [defaultContext, setDefaultContext] = useState('fresh');
+      const [acceptanceRole, setAcceptanceRole] = useState('read-only');
+      const [agentAsync, setAgentAsync] = useState(true);
+      const [category, setCategory] = useState('Coding');
+      const [model, setModel] = useState('Inherit');
+      const [tagsInput, setTagsInput] = useState('');
+      const [content, setContent] = useState('');
+      const [error, setError] = useState('');
+
+      const isSkill = itemType === 'skill';
+      const isSubagent = itemType === 'subagent';
+      const isPrompt = !isSkill && !isSubagent;
+      const labelSingular = isSkill ? 'Skill' : isSubagent ? 'Subagent' : 'Prompt';
+
+      useEffect(() => {
+        if (open) {
+          if (initialPrompt) {
+            setTitle(initialPrompt.title || '');
+            setSkillName(initialPrompt.name || '');
+            setDescription(initialPrompt.description || '');
+            setLicense(initialPrompt.license || 'MIT');
+            setCompatibility(initialPrompt.compatibility || '');
+            setDisableModelInvocation(Boolean(initialPrompt.disableModelInvocation));
+            setAgentTools(initialPrompt.tools || 'read, grep, find, ls');
+            setAgentThinking(initialPrompt.thinking || 'medium');
+            setDefaultContext(initialPrompt.defaultContext || 'fresh');
+            setAcceptanceRole(initialPrompt.acceptanceRole || 'read-only');
+            setAgentAsync(initialPrompt.async !== undefined ? Boolean(initialPrompt.async) : true);
+            setCategory(initialPrompt.category || 'Coding');
+            setModel(initialPrompt.model || 'Inherit');
+            setTagsInput((initialPrompt.tags || []).join(', '));
+            setContent(initialPrompt.content || '');
+          } else {
+            setTitle('');
+            setSkillName('');
+            setDescription('');
+            setLicense('MIT');
+            setCompatibility('');
+            setDisableModelInvocation(false);
+            setAgentTools('read, grep, find, ls');
+            setAgentThinking('medium');
+            setDefaultContext('fresh');
+            setAcceptanceRole('read-only');
+            setAgentAsync(true);
+            setCategory(isSkill || isSubagent ? 'System' : 'Coding');
+            setModel('Inherit');
+            setTagsInput('');
+            setContent('');
+          }
+          setError('');
+        }
+      }, [open, initialPrompt, isSkill, isSubagent]);
+
+      const handleSubmit = () => {
+        if (!title.trim()) {
+          setError(`Enter a title for ${isSkill ? 'the skill' : isSubagent ? 'the subagent' : 'the prompt'}.`);
+          return;
+        }
+        if (isSkill || isSubagent) {
+          const normalizedName = skillName.trim().toLowerCase();
+          if (!normalizedName || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(normalizedName) || normalizedName.length > 64) {
+            setError(`The "name" field for the ${isSkill ? 'Skill' : 'Subagent'} must be lowercase kebab-case (letters, numbers, hyphens) and max 64 characters.`);
+            return;
+          }
+          if (!description.trim() || description.trim().length > 1024) {
+            setError('Enter a valid "description" (max 1024 characters).');
+            return;
+          }
+        }
+        if (!content.trim()) {
+          setError(`The ${isSkill ? 'Skill' : isSubagent ? 'Subagent' : 'System Prompt'} text cannot be empty.`);
+          return;
+        }
+
+        const parsedTags = tagsInput
+          .split(',')
+          .map(t => t.trim())
+          .filter(Boolean);
+
+        const payload = {
+          id: initialPrompt ? initialPrompt.id : `${isSkill ? 's' : isSubagent ? 'a' : 'p'}-${Date.now()}`,
+          title: title.trim(),
+          category,
+          ...(isSubagent ? { model } : {}),
+          tags: parsedTags,
+          content: content.trim(),
+          favorite: initialPrompt ? Boolean(initialPrompt.favorite) : false,
+          updatedAt: Date.now()
+        };
+
+        if (isSkill) {
+          payload.name = skillName.trim().toLowerCase();
+          payload.description = description.trim();
+          payload.license = license.trim();
+          payload.compatibility = compatibility.trim();
+          payload.disableModelInvocation = disableModelInvocation;
+        }
+
+        if (isSubagent) {
+          payload.name = skillName.trim().toLowerCase();
+          payload.description = description.trim();
+          payload.tools = agentTools.trim();
+          payload.thinking = agentThinking;
+          payload.defaultContext = defaultContext;
+          payload.acceptanceRole = acceptanceRole;
+          payload.async = agentAsync;
+        }
+
+        onSave(payload);
+      };
+
+      const charCount = content.length;
+
+      return (
+        <Dialog
+          open={open}
+          onClose={onClose}
+          fullScreen={isMobile}
+          maxWidth="md"
+          fullWidth
+          TransitionComponent={isMobile ? TransitionUp : undefined}
+        >
+          {isMobile ? (
+            <AppBar position="sticky" color="transparent" sx={{ backgroundColor: '#131316', borderBottom: '1px solid rgba(255,255,255,0.08)', boxShadow: 'none' }}>
+              <Toolbar>
+                <IconButton edge="start" color="inherit" onClick={onClose} aria-label="Close">
+                  <MatIcon name="close" />
+                </IconButton>
+                <Typography sx={{ ml: 1.5, flex: 1 }} variant="h6">
+                  {initialPrompt ? `Edit ${labelSingular}` : isSkill ? 'New Skill' : `New ${labelSingular}`}
+                </Typography>
+                <Button variant="contained" color="primary" onClick={handleSubmit} sx={{ minHeight: 40, px: 2.5 }}>
+                  Save
+                </Button>
+              </Toolbar>
+            </AppBar>
+          ) : (
+            <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pb: 1.5, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+              <Typography variant="h6">
+                {initialPrompt ? `Edit ${labelSingular}` : isSkill ? 'Create New Skill' : isSubagent ? 'Create New Subagent' : 'Create New System Prompt'}
+              </Typography>
+              <IconButton size="small" onClick={onClose} sx={{ color: 'text.secondary' }}>
+                <MatIcon name="close" />
+              </IconButton>
+            </DialogTitle>
+          )}
+
+          <DialogContent sx={{ pt: 2.5, pb: 3 }}>
+            <Stack spacing={2.25} sx={{ mt: isMobile ? 0.5 : 1 }}>
+              {error && (
+                <Alert severity="error" variant="outlined" sx={{ borderRadius: 2 }}>
+                  {error}
+                </Alert>
+              )}
+
+              <TextField
+                label="Title"
+                placeholder={isSkill ? 'e.g. PDF Tools' : 'e.g. Senior React Architect'}
+                value={title}
+                onChange={(e) => { setTitle(e.target.value); if (error) setError(''); }}
+                fullWidth
+                autoFocus={!isMobile}
+              />
+
+              {isSkill && (
+                <>
+                  <TextField
+                    label="name (Agent Skills / Pi)"
+                    placeholder="e.g. pdf-tools"
+                    value={skillName}
+                    onChange={(e) => {
+                      setSkillName(e.target.value.toLowerCase().replace(/\s+/g, '-'));
+                      if (error) setError('');
+                    }}
+                    helperText="Lowercase, numbers and hyphens (max 64 characters). Used for /skill:name"
+                    fullWidth
+                    InputProps={{
+                      className: 'mono',
+                      startAdornment: (
+                        <InputAdornment position="start">
+                          <Typography variant="caption" className="mono" sx={{ color: '#38BDF8' }}>/skill:</Typography>
+                        </InputAdornment>
+                      )
+                    }}
+                  />
+
+                  <TextField
+                    label="description (Routing for the model)"
+                    placeholder="Explain what the skill does and when the model should load it..."
+                    value={description}
+                    onChange={(e) => { setDescription(e.target.value); if (error) setError(''); }}
+                    helperText={`${description.length}/1024 characters — used by the model to decide when to load SKILL.md`}
+                    fullWidth
+                    multiline
+                    minRows={2}
+                    maxRows={4}
+                  />
+
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        label="license (optional)"
+                        placeholder="MIT"
+                        value={license}
+                        onChange={(e) => setLicense(e.target.value)}
+                        fullWidth
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        label="compatibility (optional)"
+                        placeholder="e.g. Node 20+, Universal"
+                        value={compatibility}
+                        onChange={(e) => setCompatibility(e.target.value)}
+                        fullWidth
+                      />
+                    </Grid>
+                  </Grid>
+
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={disableModelInvocation}
+                        onChange={(e) => setDisableModelInvocation(e.target.checked)}
+                        color="primary"
+                      />
+                    }
+                    label={
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                          disable-model-invocation
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                          Hide from automatic selection (available only via /skill:name)
+                        </Typography>
+                      </Box>
+                    }
+                  />
+                </>
+              )}
+
+              {isSubagent && (
+                <>
+                  <TextField
+                    label="name (pi-subagents)"
+                    placeholder="e.g. security-auditor"
+                    value={skillName}
+                    onChange={(e) => {
+                      setSkillName(e.target.value.toLowerCase().replace(/\s+/g, '-'));
+                      if (error) setError('');
+                    }}
+                    helperText="Lowercase, numbers and hyphens (max 64 characters). .md filename"
+                    fullWidth
+                    InputProps={{
+                      className: 'mono',
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <Typography variant="caption" className="mono" sx={{ color: '#34D399' }}>.md</Typography>
+                        </InputAdornment>
+                      )
+                    }}
+                  />
+
+                  <TextField
+                    label="description (pi-subagents)"
+                    placeholder="Describe the role and when to launch this subagent..."
+                    value={description}
+                    onChange={(e) => { setDescription(e.target.value); if (error) setError(''); }}
+                    helperText={`${description.length}/1024 characters`}
+                    fullWidth
+                    multiline
+                    minRows={2}
+                    maxRows={4}
+                  />
+
+                  <TextField
+                    label="tools (comma-separated)"
+                    placeholder="e.g. read, grep, find, ls"
+                    value={agentTools}
+                    onChange={(e) => setAgentTools(e.target.value)}
+                    helperText="Add subagent or contact_supervisor only if the role coordinates child agents"
+                    fullWidth
+                    InputProps={{ className: 'mono' }}
+                  />
+
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={4}>
+                      <FormControl fullWidth>
+                        <InputLabel id="thinking-label">thinking</InputLabel>
+                        <Select
+                          labelId="thinking-label"
+                          value={agentThinking}
+                          label="thinking"
+                          onChange={(e) => setAgentThinking(e.target.value)}
+                        >
+                          {['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((lvl) => (
+                            <MenuItem key={lvl} value={lvl}>{lvl}</MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <FormControl fullWidth>
+                        <InputLabel id="context-label">defaultContext</InputLabel>
+                        <Select
+                          labelId="context-label"
+                          value={defaultContext}
+                          label="defaultContext"
+                          onChange={(e) => setDefaultContext(e.target.value)}
+                        >
+                          <MenuItem value="fresh">fresh</MenuItem>
+                          <MenuItem value="fork">fork</MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <FormControl fullWidth>
+                        <InputLabel id="role-label">acceptanceRole</InputLabel>
+                        <Select
+                          labelId="role-label"
+                          value={acceptanceRole}
+                          label="acceptanceRole"
+                          onChange={(e) => setAcceptanceRole(e.target.value)}
+                        >
+                          <MenuItem value="read-only">read-only</MenuItem>
+                          <MenuItem value="writer">writer</MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Grid>
+                  </Grid>
+
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={agentAsync}
+                        onChange={(e) => setAgentAsync(e.target.checked)}
+                        color="primary"
+                      />
+                    }
+                    label={
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                          async: {agentAsync ? 'true' : 'false'}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                          Run in the background by default (recommended for workflows and coordination)
+                        </Typography>
+                      </Box>
+                    }
+                  />
+                </>
+              )}
+
+              <Grid container spacing={2}>
+                <Grid item xs={12} sm={isPrompt || isSkill ? 12 : 6}>
+                  <FormControl fullWidth>
+                    <InputLabel id="cat-label">Category</InputLabel>
+                    <Select
+                      labelId="cat-label"
+                      value={category}
+                      label="Category"
+                      onChange={(e) => setCategory(e.target.value)}
+                    >
+                      {CATEGORIES.map((cat) => (
+                        <MenuItem key={cat} value={cat}>
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            <MatIcon name={CATEGORY_META[cat].icon} sx={{ fontSize: 18, color: CATEGORY_META[cat].color }} />
+                            <span>{cat}</span>
+                          </Stack>
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Grid>
+
+                {isSubagent && (
+                  <Grid item xs={12} sm={6}>
+                    <FormControl fullWidth>
+                      <InputLabel id="model-label">AI Model</InputLabel>
+                      <Select
+                        labelId="model-label"
+                        value={model}
+                        label="AI Model"
+                        onChange={(e) => setModel(e.target.value)}
+                      >
+                        {MODELS.map((m) => (
+                          <MenuItem key={m} value={m}>{m}</MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
+                  </Grid>
+                )}
+              </Grid>
+
+              <TextField
+                label="Tags (comma-separated)"
+                placeholder="e.g. React, TypeScript, Refactor"
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                fullWidth
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <MatIcon name="tag" sx={{ fontSize: 18, color: 'text.secondary' }} />
+                    </InputAdornment>
+                  )
+                }}
+              />
+
+              <Box>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75 }}>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                    {isSkill ? 'Skill Instructions' : isSubagent ? 'Subagent System Prompt' : 'System Prompt Text'}
+                  </Typography>
+                  <Typography variant="caption" className="mono" sx={{ color: charCount > 0 ? 'primary.main' : 'text.secondary' }}>
+                    {charCount} characters
+                  </Typography>
+                </Box>
+                <TextField
+                  placeholder={isSkill ? 'Write the reusable instructions for this skill here...' : isSubagent ? 'Define the subagent role, tasks and output format...' : 'Write the system instructions here...'}
+                  value={content}
+                  onChange={(e) => { setContent(e.target.value); if (error) setError(''); }}
+                  fullWidth
+                  multiline
+                  minRows={isMobile ? 10 : 8}
+                  maxRows={18}
+                  InputProps={{
+                    sx: {
+                      fontFamily: "'JetBrains Mono', monospace",
+                      fontSize: '0.84rem',
+                      lineHeight: 1.6
+                    }
+                  }}
+                />
+              </Box>
+            </Stack>
+          </DialogContent>
+
+          {!isMobile && (
+            <DialogActions sx={{ px: 3, py: 2, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+              <Button onClick={onClose} sx={{ color: 'text.secondary' }}>
+                Cancel
+              </Button>
+              <Button variant="contained" color="primary" onClick={handleSubmit} sx={{ px: 3 }}>
+                {initialPrompt ? 'Save changes' : `Create ${labelSingular}`}
+              </Button>
+            </DialogActions>
+          )}
+        </Dialog>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 8. SHARED SIDEBAR CONTENT
+    // ---------------------------------------------------------
+    function VaultSidebarContent({ counts, activeView, onNavigate, onExport, onImport, onClose }) {
+      const quickViews = [
+        { view: 'all', label: 'All', icon: 'all_inbox', color: '#818CF8' },
+        { view: 'prompts', label: 'Prompts', icon: 'terminal', color: '#818CF8' },
+        { view: 'skills', label: 'Skills', icon: 'auto_awesome', color: '#38BDF8' },
+        { view: 'subagents', label: 'Subagent', icon: 'smart_toy', color: '#34D399' },
+        { view: 'favorites', label: 'Favorites', icon: 'star', color: '#FBBF24' }
+      ];
+
+      return (
+        <>
+          <Box>
+            {/* App Logo */}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.25, py: 1.5, mb: 1.5 }}>
+              <Box
+                sx={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 2,
+                  background: 'linear-gradient(135deg, #818CF8 0%, #6366F1 100%)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#0A0A0C',
+                  flexShrink: 0
+                }}
+              >
+                <MatIcon name="terminal" sx={{ fontSize: 20 }} />
+              </Box>
+              <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+                  PromptVault
+                </Typography>
+                <Typography variant="caption" className="mono" sx={{ color: 'text.secondary', fontSize: '0.68rem' }}>
+                  {counts.all} saved
+                </Typography>
+              </Box>
+              {onClose && (
+                <IconButton
+                  onClick={onClose}
+                  aria-label="Close navigation"
+                  sx={{ color: 'text.secondary', minWidth: 40, minHeight: 40 }}
+                >
+                  <MatIcon name="close" />
+                </IconButton>
+              )}
+            </Box>
+
+            {/* Quick Filters */}
+            <List dense disablePadding sx={{ mb: 2 }}>
+              {quickViews.map((item) => {
+                const selected = activeView === item.view;
+                return (
+                  <ListItemButton
+                    key={item.view}
+                    selected={selected}
+                    onClick={() => onNavigate(item.view)}
+                    sx={{
+                      borderRadius: 2,
+                      mb: 0.5,
+                      '&.Mui-selected': {
+                        backgroundColor: 'rgba(129, 140, 248, 0.14)',
+                        color: 'primary.light'
+                      }
+                    }}
+                  >
+                    <ListItemIcon sx={{ minWidth: 34, color: selected ? item.color : 'inherit' }}>
+                      <MatIcon name={item.icon} sx={{ fontSize: 19 }} />
+                    </ListItemIcon>
+                    <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: '0.88rem', fontWeight: 500 }} />
+                    <Typography variant="caption" className="mono" sx={{ color: 'text.secondary' }}>
+                      {counts[item.view] || 0}
+                    </Typography>
+                  </ListItemButton>
+                );
+              })}
+            </List>
+
+            <Divider sx={{ mb: 2 }} />
+
+            {/* Category Folders */}
+            <Typography
+              variant="caption"
+              sx={{ px: 1.5, mb: 0.75, display: 'block', color: 'text.secondary', fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', fontSize: '0.68rem' }}
+            >
+              Categories
+            </Typography>
+
+            <List dense disablePadding>
+              {CATEGORIES.map((cat) => {
+                const meta = CATEGORY_META[cat];
+                const selected = activeView === cat;
+                return (
+                  <ListItemButton
+                    key={cat}
+                    selected={selected}
+                    onClick={() => onNavigate(cat)}
+                    sx={{
+                      borderRadius: 2,
+                      mb: 0.4,
+                      '&.Mui-selected': {
+                        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                        color: 'text.primary'
+                      }
+                    }}
+                  >
+                    <ListItemIcon sx={{ minWidth: 34, color: meta.color }}>
+                      <MatIcon name={meta.icon} sx={{ fontSize: 18 }} />
+                    </ListItemIcon>
+                    <ListItemText primary={cat} primaryTypographyProps={{ fontSize: '0.87rem', fontWeight: selected ? 600 : 400 }} />
+                    <Typography variant="caption" className="mono" sx={{ color: 'text.secondary' }}>
+                      {counts[cat] || 0}
+                    </Typography>
+                  </ListItemButton>
+                );
+              })}
+            </List>
+          </Box>
+
+          {/* Settings + JSON Backup Actions at the bottom */}
+          <Box sx={{ pt: 1.5, borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+            <List dense disablePadding sx={{ mb: 1.25 }}>
+              <ListItemButton
+                selected={activeView === 'settings'}
+                onClick={() => onNavigate('settings')}
+                sx={{
+                  borderRadius: 2,
+                  '&.Mui-selected': {
+                    backgroundColor: 'rgba(129, 140, 248, 0.14)',
+                    color: 'primary.light'
+                  }
+                }}
+              >
+                <ListItemIcon sx={{ minWidth: 34, color: activeView === 'settings' ? '#818CF8' : 'inherit' }}>
+                  <MatIcon name="settings" sx={{ fontSize: 19 }} />
+                </ListItemIcon>
+                <ListItemText primary="Settings" primaryTypographyProps={{ fontSize: '0.88rem', fontWeight: 500 }} />
+              </ListItemButton>
+            </List>
+            <Stack spacing={0.75}>
+              <Button
+                fullWidth
+                size="small"
+                variant="outlined"
+                startIcon={<MatIcon name="download" sx={{ fontSize: 17 }} />}
+                onClick={() => { onExport(); onClose?.(); }}
+                sx={{
+                  justifyContent: 'flex-start',
+                  borderColor: 'rgba(255, 255, 255, 0.1)',
+                  color: 'text.secondary',
+                  px: 1.5,
+                  py: 0.85,
+                  '&:hover': { borderColor: 'rgba(255,255,255,0.22)', color: 'text.primary' }
+                }}
+              >
+                Export JSON
+              </Button>
+              <Button
+                fullWidth
+                size="small"
+                variant="outlined"
+                startIcon={<MatIcon name="upload" sx={{ fontSize: 17 }} />}
+                onClick={() => { onImport(); onClose?.(); }}
+                sx={{
+                  justifyContent: 'flex-start',
+                  borderColor: 'rgba(255, 255, 255, 0.1)',
+                  color: 'text.secondary',
+                  px: 1.5,
+                  py: 0.85,
+                  '&:hover': { borderColor: 'rgba(255,255,255,0.22)', color: 'text.primary' }
+                }}
+              >
+                Import JSON
+              </Button>
+            </Stack>
+          </Box>
+        </>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 9. MAIN APP
+    // ---------------------------------------------------------
+    function PromptVaultApp() {
+      const theme = useTheme();
+      const isMobile = useMediaQuery(theme.breakpoints.down('md')); // < 900px
+
+      // All data comes exclusively from data.json
+      const [prompts, setPrompts] = useState([]);
+      const [skills, setSkills] = useState([]);
+      const [subagents, setSubagents] = useState([]);
+
+      // Filters and Navigation
+      const [activeView, setActiveView] = useState('all'); // 'all' | 'prompts' | 'skills' | 'subagents' | 'favorites' | category name
+      const isSkillsView = activeView === 'skills';
+      const isSubagentsView = activeView === 'subagents';
+      const isSettingsView = activeView === 'settings';
+      const [searchQuery, setSearchQuery] = useState('');
+      const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+      const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+      // Editor & Delete Confirmation
+      const [editorOpen, setEditorOpen] = useState(false);
+      const [editingPrompt, setEditingPrompt] = useState(null);
+      const [deleteTarget, setDeleteTarget] = useState(null);
+
+      // Snackbar Feedback
+      const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
+
+      // Global LLM destination (shared by every Send button)
+      const [llmTargets, setLlmTargets] = useState(() => window.LLMTargets.getTargets());
+      const [selectedLlmTarget, setSelectedLlmTarget] = useState(() => {
+        const list = window.LLMTargets.getTargets();
+        const saved = readSavedLlmTarget();
+        return list.some(target => target.name === saved) ? saved : (list[0]?.name || '');
+      });
+
+      // Refs
+      const searchInputRef = useRef(null);
+      const fileInputRef = useRef(null);
+
+      const showToast = useCallback((message, severity = 'success') => {
+        setSnackbar({ open: true, message, severity });
+      }, []);
+
+      // Close the mobile navigation when switching to desktop
+      useEffect(() => {
+        if (!isMobile) setMobileSidebarOpen(false);
+      }, [isMobile]);
+
+      const navigateToView = useCallback((view) => {
+        setActiveView(view);
+        setMobileSidebarOpen(false);
+      }, []);
+
+      // Load optional LLM-url overrides while keeping built-in defaults available.
+      useEffect(() => {
+        let cancelled = false;
+        window.LLMTargets.load().then(list => {
+          if (cancelled) return;
+          setLlmTargets(list);
+          setSelectedLlmTarget(prev => {
+            if (list.some(target => target.name === prev)) return prev;
+            const saved = readSavedLlmTarget();
+            if (saved && list.some(target => target.name === saved)) return saved;
+            return list[0]?.name || '';
+          });
+        });
+        return () => { cancelled = true; };
+      }, []);
+
+      // Load data from data.json (main source, editable by hand)
+      useEffect(() => {
+        let cancelled = false;
+
+        const loadData = async () => {
+          try {
+            const response = await fetch(DATA_URL, { cache: 'no-store' });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const raw = await response.text();
+            const normalized = normalizeVaultData(JSON.parse(raw));
+            if (cancelled) return;
+
+            setPrompts(normalized.prompts);
+            setSkills(normalized.skills);
+            setSubagents(normalized.subagents);
+          } catch (err) {
+            console.error('Error loading data.json:', err);
+            if (!cancelled) {
+              setPrompts([]);
+              setSkills([]);
+              setSubagents([]);
+            }
+            showToast('Unable to load data.json. Open the app via an HTTP server or use Import JSON.', 'error');
+          }
+        };
+
+        loadData();
+        return () => { cancelled = true; };
+      }, [showToast]);
+
+      // Cmd+K / Ctrl+K keyboard shortcut
+      useEffect(() => {
+        const handleKeyDown = (e) => {
+          if (isSettingsView) return;
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (isMobile) {
+              setMobileSearchOpen(true);
+            }
+            setTimeout(() => {
+              if (searchInputRef.current) {
+                searchInputRef.current.focus();
+              }
+            }, 50);
+          }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+      }, [isMobile, isSettingsView]);
+
+      // All items combined with explicit type
+      const allItems = useMemo(() => {
+        return [
+          ...prompts.map(p => ({ ...p, _type: 'prompt' })),
+          ...skills.map(s => ({ ...s, _type: 'skill' })),
+          ...subagents.map(a => ({ ...a, _type: 'subagent' }))
+        ];
+      }, [prompts, skills, subagents]);
+
+      // Counts for badges and sidebar
+      const counts = useMemo(() => {
+        const map = {
+          all: allItems.length,
+          prompts: prompts.length,
+          skills: skills.length,
+          subagents: subagents.length,
+          favorites: 0
+        };
+        CATEGORIES.forEach(c => { map[c] = 0; });
+        allItems.forEach(item => {
+          if (item.favorite) map.favorites += 1;
+          if (map[item.category] !== undefined) map[item.category] += 1;
+        });
+        return map;
+      }, [allItems, prompts.length, skills.length, subagents.length]);
+
+      // Filtered list
+      const filteredPrompts = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const sourceList =
+          activeView === 'prompts'
+            ? prompts.map(p => ({ ...p, _type: 'prompt' }))
+            : activeView === 'skills'
+              ? skills.map(s => ({ ...s, _type: 'skill' }))
+              : activeView === 'subagents'
+                ? subagents.map(a => ({ ...a, _type: 'subagent' }))
+                : allItems;
+        return sourceList
+          .filter(p => {
+            if (activeView === 'favorites' && !p.favorite) return false;
+            if (CATEGORIES.includes(activeView) && p.category !== activeView) return false;
+            if (!q) return true;
+            const inTitle = p.title.toLowerCase().includes(q);
+            const inContent = p.content.toLowerCase().includes(q);
+            const inCat = p.category.toLowerCase().includes(q);
+            const inModel = p.model.toLowerCase().includes(q);
+            const inTags = (p.tags || []).some(t => t.toLowerCase().includes(q));
+            return inTitle || inContent || inCat || inModel || inTags;
+          })
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      }, [allItems, prompts, skills, subagents, activeView, searchQuery]);
+
+      // Helper to determine an item's type and setter
+      const getItemType = (item) => {
+        if (item?._type) return item._type;
+        if (item?.id?.startsWith('s-')) return 'skill';
+        if (item?.id?.startsWith('a-')) return 'subagent';
+        return isSkillsView ? 'skill' : isSubagentsView ? 'subagent' : 'prompt';
+      };
+
+      const getSetterByType = (type) => {
+        if (type === 'skill') return setSkills;
+        if (type === 'subagent') return setSubagents;
+        return setPrompts;
+      };
+
+      const handleSelectLlmTarget = useCallback((name) => {
+        setSelectedLlmTarget(name);
+        try {
+          window.localStorage.setItem(LLM_TARGET_STORAGE_KEY, name);
+        } catch (err) { /* storage unavailable: keep the session choice */ }
+      }, []);
+
+      const handleSend = async (prompt) => {
+        const content = prompt?.content || '';
+        if (!content.trim()) {
+          showToast('This prompt is empty.', 'error');
+          return;
+        }
+        if (!selectedLlmTarget || !llmTargets.some(target => target.name === selectedLlmTarget)) {
+          showToast('Choose a destination in Settings first.', 'error');
+          return;
+        }
+
+        const url = window.LLMTargets.buildUrl(selectedLlmTarget, content);
+        if (!url) {
+          showToast('This destination cannot receive prompts: its URL has no placeholder.', 'error');
+          return;
+        }
+
+        const needsClipboardFallback = url.length > MAX_LLM_URL_LENGTH;
+        let baseUrl = null;
+        if (needsClipboardFallback) {
+          baseUrl = window.LLMTargets.buildBaseUrl(selectedLlmTarget);
+          if (!baseUrl) {
+            showToast('This prompt is too long for the destination URL and cannot be opened safely.', 'error');
+            return;
+          }
+        }
+
+        const tab = openBlankTab();
+        if (!tab) {
+          showToast('Allow pop-ups to open the selected site.', 'error');
+          return;
+        }
+
+        if (!needsClipboardFallback) {
+          navigateTab(tab, url);
+          return;
+        }
+
+        const copied = await copyToClipboard(content);
+        if (!copied) {
+          try { tab.close(); } catch (err) { /* ignore */ }
+          showToast('Unable to copy the prompt. No site was opened.', 'error');
+          return;
+        }
+        navigateTab(tab, baseUrl);
+        showToast('Prompt copied. Paste it into the chat and send it.', 'success');
+      };
+
+      // CRUD handlers
+      const handleCopy = async (prompt) => {
+        const type = getItemType(prompt);
+        const textToCopy =
+          type === 'skill'
+            ? formatSkillMarkdown(prompt)
+            : type === 'subagent'
+              ? formatSubagentMarkdown(prompt)
+              : prompt.content;
+        const ok = await copyToClipboard(textToCopy);
+        if (ok) {
+          showToast(
+            type === 'skill'
+              ? 'SKILL.md copied to clipboard!'
+              : type === 'subagent'
+                ? `${prompt.name || 'subagent'}.md copied to clipboard!`
+                : 'Prompt copied to clipboard!',
+            'success'
+          );
+        } else {
+          showToast('Unable to copy to clipboard.', 'error');
+        }
+      };
+
+      const handleOpenNew = () => {
+        setEditingPrompt(null);
+        setEditorOpen(true);
+      };
+
+      const handleOpenEdit = (prompt) => {
+        setEditingPrompt(prompt);
+        setEditorOpen(true);
+      };
+
+      const handleSavePrompt = (savedItem) => {
+        const targetType = editingPrompt
+          ? getItemType(editingPrompt)
+          : (isSkillsView ? 'skill' : isSubagentsView ? 'subagent' : 'prompt');
+        const setter = getSetterByType(targetType);
+        const { _type, ...cleanItem } = savedItem;
+        setter(prev => {
+          const exists = prev.some(p => p.id === cleanItem.id);
+          if (exists) {
+            return prev.map(p => (p.id === cleanItem.id ? cleanItem : p));
+          }
+          return [cleanItem, ...prev];
+        });
+        setEditorOpen(false);
+        showToast(
+          editingPrompt
+            ? (targetType === 'skill' ? 'Skill updated.' : targetType === 'subagent' ? 'Subagent updated.' : 'Prompt updated.')
+            : (targetType === 'skill' ? 'New skill saved!' : targetType === 'subagent' ? 'New subagent saved!' : 'New prompt saved!'),
+          'success'
+        );
+      };
+
+      const handleToggleFavorite = (id) => {
+        const targetItem = allItems.find(item => item.id === id);
+        const type = getItemType(targetItem);
+        const setter = getSetterByType(type);
+        setter(prev =>
+          prev.map(p => (p.id === id ? { ...p, favorite: !p.favorite } : p))
+        );
+      };
+
+      const handleConfirmDelete = () => {
+        if (!deleteTarget) return;
+        const type = getItemType(deleteTarget);
+        const setter = getSetterByType(type);
+        setter(prev => prev.filter(p => p.id !== deleteTarget.id));
+        setDeleteTarget(null);
+        showToast(type === 'skill' ? 'Skill deleted.' : type === 'subagent' ? 'Subagent deleted.' : 'Prompt deleted.', 'info');
+      };
+
+      // Export JSON (Prompts + Skills + Subagents)
+      const handleExportJSON = () => {
+        try {
+          const payload = { version: 3, prompts, skills, subagents };
+          const dataStr = JSON.stringify(payload, null, 2);
+          const blob = new Blob([dataStr], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `promptvault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          showToast('JSON backup (Prompts, Skills and Subagents) exported.', 'success');
+        } catch (err) {
+          showToast('Error while exporting JSON.', 'error');
+        }
+      };
+
+      // Import JSON (compatible with legacy array format and new { prompts, skills, subagents } format)
+      const handleImportJSON = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          try {
+            const parsed = JSON.parse(event.target.result);
+            const normalized = normalizeVaultData(parsed);
+
+            if (Array.isArray(parsed)) {
+              if (normalized.prompts.length === 0) throw new Error('No valid prompts found');
+              setPrompts(normalized.prompts);
+              showToast(`Imported ${normalized.prompts.length} prompts from backup!`, 'success');
+            } else {
+              const hasPrompts = Array.isArray(parsed.prompts);
+              const hasSkills = Array.isArray(parsed.skills);
+              const hasSubagents = Array.isArray(parsed.subagents);
+              if (!hasPrompts && !hasSkills && !hasSubagents) throw new Error('Invalid format');
+              if (hasPrompts) setPrompts(normalized.prompts);
+              if (hasSkills) setSkills(normalized.skills);
+              if (hasSubagents) setSubagents(normalized.subagents);
+              showToast(
+                `Imported ${hasPrompts ? normalized.prompts.length : 0} prompts, ${hasSkills ? normalized.skills.length : 0} skills and ${hasSubagents ? normalized.subagents.length : 0} subagents!`,
+                'success'
+              );
+            }
+          } catch (err) {
+            showToast('Invalid or corrupted JSON file.', 'error');
+          } finally {
+            e.target.value = '';
+          }
+        };
+        reader.readAsText(file);
+      };
+
+      // Dynamic title for the active section
+      const activeTitle = useMemo(() => {
+        if (activeView === 'all') return 'All';
+        if (activeView === 'prompts') return 'Prompts';
+        if (activeView === 'skills') return 'Skills';
+        if (activeView === 'subagents') return 'Subagent';
+        if (activeView === 'favorites') return 'Favorites';
+        if (activeView === 'settings') return 'Settings';
+        return activeView;
+      }, [activeView]);
+
+      return (
+        <Box sx={{ display: 'flex', minHeight: '100vh', backgroundColor: 'background.default' }}>
+          {/* Hidden input for JSON import */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: 'none' }}
+            onChange={handleImportJSON}
+          />
+
+          {/* =================================================
+              DESKTOP SIDEBAR DRAWER (>= 900px)
+             ================================================= */}
+          {!isMobile && (
+            <Drawer
+              variant="permanent"
+              sx={{
+                width: DRAWER_WIDTH,
+                flexShrink: 0,
+                '& .MuiDrawer-paper': {
+                  width: DRAWER_WIDTH,
+                  boxSizing: 'border-box',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  p: 1.5,
+                  overflowY: 'auto'
+                }
+              }}
+            >
+              <VaultSidebarContent
+                counts={counts}
+                activeView={activeView}
+                onNavigate={navigateToView}
+                onExport={handleExportJSON}
+                onImport={() => fileInputRef.current?.click()}
+              />
+            </Drawer>
+          )}
+
+          {/* =================================================
+              MOBILE SIDEBAR DRAWER (< 900px)
+             ================================================= */}
+          {isMobile && (
+            <Drawer
+              id="mobile-navigation-drawer"
+              anchor="left"
+              variant="temporary"
+              open={mobileSidebarOpen}
+              onClose={() => setMobileSidebarOpen(false)}
+              ModalProps={{ keepMounted: false }}
+              sx={{
+                '& .MuiDrawer-paper': {
+                  width: 'min(280px, 85vw)',
+                  boxSizing: 'border-box',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  p: 1.5,
+                  backgroundColor: '#131316',
+                  overflowY: 'auto'
+                }
+              }}
+            >
+              <VaultSidebarContent
+                counts={counts}
+                activeView={activeView}
+                onNavigate={navigateToView}
+                onExport={handleExportJSON}
+                onImport={() => fileInputRef.current?.click()}
+                onClose={() => setMobileSidebarOpen(false)}
+              />
+            </Drawer>
+          )}
+
+          {/* =================================================
+              MAIN AREA (Mobile & Desktop)
+             ================================================= */}
+          <Box sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            {/* MOBILE APP BAR (< 900px) */}
+            {isMobile ? (
+              <AppBar
+                position="sticky"
+                elevation={0}
+                sx={{
+                  backgroundColor: 'rgba(10, 10, 12, 0.85)',
+                  backdropFilter: 'blur(12px)',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
+                }}
+              >
+                <Toolbar sx={{ minHeight: 58, px: 1.5, gap: 0.5 }}>
+                  <IconButton
+                    onClick={() => setMobileSidebarOpen(true)}
+                    aria-label="Open navigation"
+                    aria-controls="mobile-navigation-drawer"
+                    aria-expanded={mobileSidebarOpen}
+                    sx={{ minWidth: 44, minHeight: 44, color: 'text.primary' }}
+                  >
+                    <MatIcon name="menu" />
+                  </IconButton>
+
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexGrow: 1, minWidth: 0 }}>
+                    <Box
+                      sx={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 1.5,
+                        background: 'linear-gradient(135deg, #818CF8 0%, #6366F1 100%)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#0A0A0C'
+                      }}
+                    >
+                      <MatIcon name="terminal" sx={{ fontSize: 17 }} />
+                    </Box>
+                    <Typography variant="h6" sx={{ fontSize: '1.05rem', fontWeight: 700 }}>
+                      PromptVault
+                    </Typography>
+                  </Box>
+
+                  {!isSettingsView && (
+                    <IconButton
+                      onClick={() => setMobileSearchOpen(prev => !prev)}
+                      color={mobileSearchOpen ? 'primary' : 'default'}
+                      aria-label="Search"
+                      sx={{ minWidth: 44, minHeight: 44 }}
+                    >
+                      <MatIcon name={mobileSearchOpen ? 'close' : 'search'} />
+                    </IconButton>
+                  )}
+
+                </Toolbar>
+
+                <Collapse in={!isSettingsView && mobileSearchOpen}>
+                  <Box sx={{ px: 2, pb: 1.5 }}>
+                    <TextField
+                      inputRef={searchInputRef}
+                      fullWidth
+                      size="small"
+                      placeholder="Search title, tag, model..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <MatIcon name="search" sx={{ fontSize: 18, color: 'text.secondary' }} />
+                          </InputAdornment>
+                        ),
+                        endAdornment: searchQuery ? (
+                          <InputAdornment position="end">
+                            <IconButton size="small" onClick={() => setSearchQuery('')}>
+                              <MatIcon name="clear" sx={{ fontSize: 16 }} />
+                            </IconButton>
+                          </InputAdornment>
+                        ) : null
+                      }}
+                    />
+                  </Box>
+                </Collapse>
+              </AppBar>
+            ) : (
+              /* TOP BAR DESKTOP (>= 900px) */
+              <AppBar
+                position="sticky"
+                elevation={0}
+                sx={{
+                  backgroundColor: 'rgba(10, 10, 12, 0.8)',
+                  backdropFilter: 'blur(12px)',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
+                }}
+              >
+                <Toolbar sx={{ justifyContent: 'space-between', gap: 2, px: 3, minHeight: 68 }}>
+                  {!isSettingsView && (
+                    <TextField
+                      inputRef={searchInputRef}
+                      size="small"
+                      placeholder="Search prompts by title, content, tag or model..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      sx={{ width: '100%', maxWidth: 460 }}
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <MatIcon name="search" sx={{ fontSize: 19, color: 'text.secondary' }} />
+                          </InputAdornment>
+                        ),
+                        endAdornment: (
+                          <InputAdornment position="end">
+                            {searchQuery ? (
+                              <IconButton size="small" onClick={() => setSearchQuery('')}>
+                                <MatIcon name="clear" sx={{ fontSize: 16 }} />
+                              </IconButton>
+                            ) : (
+                              <Box
+                                className="mono"
+                                sx={{
+                                  fontSize: '0.68rem',
+                                  color: 'text.secondary',
+                                  border: '1px solid rgba(255,255,255,0.12)',
+                                  borderRadius: 1,
+                                  px: 0.75,
+                                  py: 0.25,
+                                  lineHeight: 1.2
+                                }}
+                              >
+                                ⌘K
+                              </Box>
+                            )}
+                          </InputAdornment>
+                        )
+                      }}
+                    />
+                  )}
+
+                  {!isSettingsView && (
+                    <Button
+                      variant="contained"
+                      color="primary"
+                      startIcon={<MatIcon name="add" sx={{ fontSize: 19 }} />}
+                      onClick={handleOpenNew}
+                      sx={{ px: 2.25, py: 0.9, whiteSpace: 'nowrap' }}
+                    >
+                      {isSkillsView ? 'New Skill' : isSubagentsView ? 'New Subagent' : 'New Prompt'}
+                    </Button>
+                  )}
+                </Toolbar>
+              </AppBar>
+            )}
+
+            {/* MAIN CONTENT */}
+            <Box
+              component="main"
+              sx={{
+                flexGrow: 1,
+                px: { xs: 2, md: 3.5 },
+                pt: { xs: 2.25, md: 3 },
+                pb: { xs: 6, md: 6 }
+              }}
+            >
+              {/* Section Header */}
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2.5 }}>
+                <Box>
+                  <Typography variant="h6" sx={{ fontSize: { xs: '1.15rem', md: '1.3rem' } }}>
+                    {activeTitle}
+                  </Typography>
+                  {!isSettingsView && (
+                    <Typography variant="caption" className="mono" sx={{ color: 'text.secondary' }}>
+                      {filteredPrompts.length} {filteredPrompts.length === 1 ? 'result' : 'results'}
+                    </Typography>
+                  )}
+                </Box>
+
+                {CATEGORIES.includes(activeView) && (
+                  <Button
+                    size="small"
+                    onClick={() => setActiveView('all')}
+                    sx={{ color: 'text.secondary' }}
+                  >
+                    Show all
+                  </Button>
+                )}
+              </Box>
+
+              {/* Settings / Card Grid / Single List */}
+              {isSettingsView ? (
+                <Paper
+                  sx={{
+                    p: { xs: 2.5, md: 3.5 },
+                    maxWidth: 640,
+                    backgroundColor: 'rgba(19, 19, 22, 0.7)'
+                  }}
+                >
+                  <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 0.5 }}>
+                    LLM destinations
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2.5 }}>
+                    Choose the site opened by the Send button on prompt cards. Your choice is remembered in this browser.
+                  </Typography>
+
+                  <FormControl fullWidth disabled={llmTargets.length === 0}>
+                    <InputLabel id="llm-destination-label" shrink>Default destination</InputLabel>
+                    <Select
+                      labelId="llm-destination-label"
+                      id="llm-destination"
+                      value={selectedLlmTarget}
+                      label="Default destination"
+                      onChange={(e) => handleSelectLlmTarget(e.target.value)}
+                    >
+                      {llmTargets.map((target) => (
+                        <MenuItem key={target.name} value={target.name}>{target.name}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+
+                  <Divider sx={{ my: 2.5, borderColor: 'rgba(255, 255, 255, 0.08)' }} />
+
+                  <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', lineHeight: 1.6 }}>
+                    Destinations come from <Box component="code" className="mono" sx={{ color: '#D4D4D8' }}>LLM-url</Box>.
+                    Built-in defaults are used when the file is unavailable. Edit the file and reload the page to change the list.
+                  </Typography>
+                </Paper>
+              ) : filteredPrompts.length === 0 ? (
+                <Paper
+                  sx={{
+                    p: 5,
+                    textAlign: 'center',
+                    borderStyle: 'dashed',
+                    borderColor: 'rgba(255, 255, 255, 0.14)',
+                    backgroundColor: 'rgba(19, 19, 22, 0.5)'
+                  }}
+                >
+                  <MatIcon name="search_off" sx={{ fontSize: 40, color: 'text.secondary', mb: 1 }} />
+                  <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 0.5 }}>
+                    {isSkillsView ? 'No skills found' : isSubagentsView ? 'No subagents found' : 'No prompts found'}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2.5 }}>
+                    {isSkillsView
+                      ? 'Try changing your search or create a new reusable Skill.'
+                      : isSubagentsView
+                        ? 'Try changing your search or create a new specialized Subagent.'
+                        : 'Try changing the filters or create a new System Prompt.'}
+                  </Typography>
+                  <Button variant="contained" color="primary" startIcon={<MatIcon name="add" />} onClick={handleOpenNew}>
+                    {isSkillsView ? 'Create Skill' : isSubagentsView ? 'Create Subagent' : 'Create Prompt'}
+                  </Button>
+                </Paper>
+              ) : (
+                <Grid container spacing={2}>
+                  {filteredPrompts.map((prompt) => (
+                    <Grid item xs={12} md={6} lg={4} key={prompt.id}>
+                      <PromptCard
+                        prompt={prompt}
+                        onCopy={handleCopy}
+                        onSend={handleSend}
+                        sendTargetName={selectedLlmTarget}
+                        onEdit={handleOpenEdit}
+                        onDelete={(p) => setDeleteTarget(p)}
+                        onToggleFavorite={handleToggleFavorite}
+                        isMobile={isMobile}
+                      />
+                    </Grid>
+                  ))}
+                </Grid>
+              )}
+            </Box>
+          </Box>
+
+          {/* =================================================
+              MOBILE FAB (< 900px)
+             ================================================= */}
+          {isMobile && !isSettingsView && (
+            <Fab
+              color="primary"
+              aria-label="New Prompt"
+              onClick={handleOpenNew}
+              sx={{
+                position: 'fixed',
+                bottom: 24,
+                right: 18,
+                zIndex: 1100,
+                boxShadow: '0 8px 24px rgba(129, 140, 248, 0.35)'
+              }}
+            >
+              <MatIcon name="add" sx={{ fontSize: 26 }} />
+            </Fab>
+          )}
+
+          {/* =================================================
+              EDITOR DIALOG (Create / Edit)
+             ================================================= */}
+          <PromptEditorDialog
+            open={editorOpen}
+            initialPrompt={editingPrompt}
+            itemType={editingPrompt ? getItemType(editingPrompt) : (isSkillsView ? 'skill' : isSubagentsView ? 'subagent' : 'prompt')}
+            onClose={() => setEditorOpen(false)}
+            onSave={handleSavePrompt}
+            isMobile={isMobile}
+          />
+
+          {/* =================================================
+              DELETE CONFIRMATION DIALOG (No window.confirm)
+             ================================================= */}
+          <Dialog
+            open={Boolean(deleteTarget)}
+            onClose={() => setDeleteTarget(null)}
+            maxWidth="xs"
+            fullWidth
+          >
+            <DialogTitle>
+              {getItemType(deleteTarget) === 'skill'
+                ? 'Delete this skill?'
+                : getItemType(deleteTarget) === 'subagent'
+                  ? 'Delete this subagent?'
+                  : 'Delete this prompt?'}
+            </DialogTitle>
+            <DialogContent>
+              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                You are about to delete <strong>{deleteTarget?.title}</strong>. This action cannot be undone.
+              </Typography>
+            </DialogContent>
+            <DialogActions sx={{ px: 3, pb: 2 }}>
+              <Button onClick={() => setDeleteTarget(null)} sx={{ color: 'text.secondary' }}>
+                Cancel
+              </Button>
+              <Button variant="contained" color="error" onClick={handleConfirmDelete}>
+                Delete
+              </Button>
+            </DialogActions>
+          </Dialog>
+
+          {/* =================================================
+              SNACKBAR FEEDBACK
+             ================================================= */}
+          <Snackbar
+            open={snackbar.open}
+            autoHideDuration={2800}
+            onClose={() => setSnackbar(prev => ({ ...prev, open: false }))}
+            anchorOrigin={{ vertical: 'bottom', horizontal: isMobile ? 'center' : 'right' }}
+            sx={{ bottom: isMobile ? 88 : 24 }}
+          >
+            <Alert
+              onClose={() => setSnackbar(prev => ({ ...prev, open: false }))}
+              severity={snackbar.severity}
+              variant="filled"
+              sx={{
+                borderRadius: 2.5,
+                fontWeight: 500,
+                backgroundColor: snackbar.severity === 'success' ? '#1E293B' : undefined,
+                color: '#F4F4F5',
+                border: '1px solid rgba(255,255,255,0.12)'
+              }}
+            >
+              {snackbar.message}
+            </Alert>
+          </Snackbar>
+        </Box>
+      );
+    }
+
+    // ---------------------------------------------------------
+    // 9. MOUNT REACT APP
+    // ---------------------------------------------------------
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(
+      <ThemeProvider theme={promptVaultTheme}>
+        <CssBaseline />
+        <PromptVaultApp />
+      </ThemeProvider>
+    );
+  </script>
+</body>
+</html>
