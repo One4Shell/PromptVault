@@ -68,6 +68,20 @@
       font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
+    .line-clamp-1 {
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
     .line-clamp-3 {
       display: -webkit-box;
       -webkit-line-clamp: 3;
@@ -574,13 +588,25 @@
       const catMeta = CATEGORY_META[prompt.category] || { icon: 'label', color: '#818CF8' };
       const isSkill = prompt._type === 'skill' || (prompt.id && prompt.id.startsWith('s-'));
       const isSubagent = prompt._type === 'subagent' || (prompt.id && prompt.id.startsWith('a-'));
+      const accent = isSkill ? '#38BDF8' : isSubagent ? '#34D399' : '#818CF8';
+      const identifier = isSkill && prompt.name
+        ? `/skill:${prompt.name}`
+        : isSubagent && prompt.name
+          ? `${prompt.name}.md`
+          : null;
+      const description = (isSkill || isSubagent) ? (prompt.description || '') : '';
+      const extraChips = [];
+      if (isSubagent && prompt.model) extraChips.push(prompt.model);
+      if (isSubagent && prompt.defaultContext) extraChips.push(prompt.defaultContext);
+      if (isSubagent && prompt.acceptanceRole) extraChips.push(prompt.acceptanceRole);
+      if (isSkill && prompt.disableModelInvocation) extraChips.push('Only /skill:');
 
       return (
         <Card sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-          <CardContent sx={{ flexGrow: 1, pb: 1.5, pt: 2, px: 2.25 }}>
-            {/* Card Header: Category + Model + Skill/Subagent Badge + Favorite */}
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, mb: 1.25 }}>
-              <Stack direction="row" spacing={0.75} sx={{ flexWrap: 'wrap', gap: 0.75 }}>
+          <CardContent sx={{ flexGrow: 1, p: 1.75, pb: 1.25 }}>
+            {/* Header: Category + Identifier + Favorite */}
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, mb: 1 }}>
+              <Stack direction="row" spacing={0.75} sx={{ minWidth: 0, flexWrap: 'nowrap', overflow: 'hidden' }}>
                 <Chip
                   size="small"
                   label={prompt.category}
@@ -588,56 +614,32 @@
                     backgroundColor: `${catMeta.color}18`,
                     color: catMeta.color,
                     border: `1px solid ${catMeta.color}30`,
-                    height: 24
+                    height: 20,
+                    fontSize: '0.7rem',
+                    flexShrink: 0
                   }}
                 />
-                {isSubagent && (
-                  <Chip
-                    size="small"
-                    label={prompt.model}
-                    variant="outlined"
+                {identifier && (
+                  <Typography
+                    variant="caption"
+                    className="mono"
                     sx={{
-                      borderColor: 'rgba(255, 255, 255, 0.12)',
-                      color: 'text.secondary',
-                      height: 24
+                      display: 'inline-block',
+                      color: accent,
+                      backgroundColor: `${accent}1A`,
+                      border: `1px solid ${accent}40`,
+                      borderRadius: 1,
+                      px: 0.6,
+                      py: 0.1,
+                      fontSize: '0.68rem',
+                      lineHeight: 1.5,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
                     }}
-                  />
-                )}
-                {isSkill && prompt.disableModelInvocation && (
-                  <Chip
-                    size="small"
-                    label="Only /skill:"
-                    sx={{
-                      backgroundColor: 'rgba(251, 191, 36, 0.14)',
-                      color: '#FBBF24',
-                      border: '1px solid rgba(251, 191, 36, 0.3)',
-                      height: 24
-                    }}
-                  />
-                )}
-                {isSubagent && prompt.defaultContext && (
-                  <Chip
-                    size="small"
-                    label={prompt.defaultContext}
-                    sx={{
-                      backgroundColor: prompt.defaultContext === 'fork' ? 'rgba(244, 114, 182, 0.14)' : 'rgba(52, 211, 153, 0.14)',
-                      color: prompt.defaultContext === 'fork' ? '#F472B6' : '#34D399',
-                      border: prompt.defaultContext === 'fork' ? '1px solid rgba(244, 114, 182, 0.3)' : '1px solid rgba(52, 211, 153, 0.3)',
-                      height: 24
-                    }}
-                  />
-                )}
-                {isSubagent && prompt.acceptanceRole && (
-                  <Chip
-                    size="small"
-                    label={prompt.acceptanceRole}
-                    variant="outlined"
-                    sx={{
-                      borderColor: 'rgba(255, 255, 255, 0.16)',
-                      color: 'text.secondary',
-                      height: 24
-                    }}
-                  />
+                  >
+                    {identifier}
+                  </Typography>
                 )}
               </Stack>
 
@@ -648,104 +650,67 @@
                   aria-label="Favorite"
                   sx={{
                     color: prompt.favorite ? '#FBBF24' : 'text.secondary',
-                    minWidth: isMobile ? 40 : 32,
-                    minHeight: isMobile ? 40 : 32,
+                    minWidth: isMobile ? 32 : 26,
+                    minHeight: isMobile ? 32 : 26,
                     mt: -0.5,
-                    mr: -0.5
+                    mr: -0.5,
+                    flexShrink: 0
                   }}
                 >
-                  <MatIcon name={prompt.favorite ? 'star' : 'star_outline'} />
+                  <MatIcon name={prompt.favorite ? 'star' : 'star_outline'} sx={{ fontSize: 17 }} />
                 </IconButton>
               </Tooltip>
             </Box>
 
-            {/* Prompt Title */}
+            {/* Title (single line) */}
             <Typography
               variant="subtitle1"
+              className="line-clamp-1"
               sx={{
                 fontWeight: 600,
                 color: 'text.primary',
                 lineHeight: 1.3,
-                mb: (isSkill || isSubagent) && prompt.name ? 0.5 : 1,
-                fontSize: '1rem'
+                mb: 0.5,
+                fontSize: '0.95rem'
               }}
             >
               {prompt.title}
             </Typography>
 
-            {/* /skill:name command for Skills */}
-            {isSkill && prompt.name && (
-              <Typography
-                variant="caption"
-                className="mono"
-                sx={{
-                  display: 'inline-block',
-                  color: '#38BDF8',
-                  backgroundColor: 'rgba(56, 189, 248, 0.1)',
-                  border: '1px solid rgba(56, 189, 248, 0.25)',
-                  borderRadius: 1,
-                  px: 0.75,
-                  py: 0.2,
-                  mb: 1,
-                  fontSize: '0.72rem'
-                }}
-              >
-                /skill:{prompt.name}
-              </Typography>
-            )}
+            {/* Description / meta line (single line, always reserved) */}
+            <Typography
+              variant="body2"
+              className="line-clamp-1"
+              sx={{
+                color: 'text.secondary',
+                fontSize: '0.76rem',
+                lineHeight: 1.4,
+                mb: 1,
+                minHeight: '1.4em'
+              }}
+            >
+              {description || '\u00A0'}
+            </Typography>
 
-            {/* .md file identifier for Subagents */}
-            {isSubagent && prompt.name && (
-              <Typography
-                variant="caption"
-                className="mono"
-                sx={{
-                  display: 'inline-block',
-                  color: '#34D399',
-                  backgroundColor: 'rgba(52, 211, 153, 0.1)',
-                  border: '1px solid rgba(52, 211, 153, 0.25)',
-                  borderRadius: 1,
-                  px: 0.75,
-                  py: 0.2,
-                  mb: 1,
-                  fontSize: '0.72rem'
-                }}
-              >
-                {prompt.name}.md
-              </Typography>
-            )}
-
-            {/* Routing description for Skills and Subagents */}
-            {(isSkill || isSubagent) && prompt.description && (
-              <Typography
-                variant="body2"
-                sx={{
-                  color: 'text.secondary',
-                  fontSize: '0.8rem',
-                  lineHeight: 1.45,
-                  mb: 1.1
-                }}
-              >
-                {prompt.description}
-              </Typography>
-            )}
-
-            {/* Monospace preview (max 3 lines) */}
+            {/* Monospace preview (2 lines, fixed height) */}
             <Box
               sx={{
                 backgroundColor: '#0A0A0C',
                 border: '1px solid rgba(255, 255, 255, 0.06)',
-                borderRadius: 2,
-                p: 1.25,
-                mb: 1.25
+                borderRadius: 1.5,
+                px: 1,
+                py: 0.75,
+                mb: 1,
+                height: 48,
+                overflow: 'hidden'
               }}
             >
               <Typography
-                className="mono line-clamp-3"
+                className="mono line-clamp-2"
                 variant="body2"
                 sx={{
-                  fontSize: '0.78rem',
-                  lineHeight: 1.55,
+                  fontSize: '0.72rem',
+                  lineHeight: 1.5,
                   color: '#D4D4D8',
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-word'
@@ -755,21 +720,39 @@
               </Typography>
             </Box>
 
-            {/* Secondary tags */}
-            {prompt.tags && prompt.tags.length > 0 && (
-              <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-                {prompt.tags.slice(0, 4).map((tag, idx) => (
-                  <Typography
-                    key={idx}
-                    variant="caption"
-                    className="mono"
-                    sx={{ color: 'text.secondary', fontSize: '0.7rem', mr: 0.5 }}
-                  >
-                    #{tag}
-                  </Typography>
-                ))}
-              </Stack>
-            )}
+            {/* Tags + extra meta chips (single line) */}
+            <Stack
+              direction="row"
+              spacing={0.5}
+              sx={{ flexWrap: 'nowrap', overflow: 'hidden', alignItems: 'center', height: 20 }}
+            >
+              {extraChips.map((label, idx) => (
+                <Chip
+                  key={`meta-${idx}`}
+                  size="small"
+                  label={label}
+                  variant="outlined"
+                  sx={{
+                    borderColor: 'rgba(255, 255, 255, 0.14)',
+                    color: 'text.secondary',
+                    height: 18,
+                    fontSize: '0.65rem',
+                    flexShrink: 0,
+                    '& .MuiChip-label': { px: 0.6 }
+                  }}
+                />
+              ))}
+              {prompt.tags && prompt.tags.slice(0, 4).map((tag, idx) => (
+                <Typography
+                  key={idx}
+                  variant="caption"
+                  className="mono"
+                  sx={{ color: 'text.secondary', fontSize: '0.68rem', whiteSpace: 'nowrap', flexShrink: 0 }}
+                >
+                  #{tag}
+                </Typography>
+              ))}
+            </Stack>
           </CardContent>
 
           <Divider sx={{ borderColor: 'rgba(255, 255, 255, 0.06)' }} />
@@ -777,24 +760,25 @@
           {/* Quick Actions: Copy, Send, Edit, Delete */}
           <CardActions
             sx={{
-              px: 1.5,
-              py: 1,
+              px: 1.25,
+              py: 0.75,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 1
             }}
           >
-            <Stack direction="row" spacing={0.75} sx={{ flexGrow: isMobile ? 1 : 0 }}>
+            <Stack direction="row" spacing={0.5} sx={{ flexGrow: isMobile ? 1 : 0 }}>
               <Button
                 variant="contained"
                 color="primary"
                 size={isMobile ? 'medium' : 'small'}
-                startIcon={<MatIcon name="content_copy" sx={{ fontSize: 17 }} />}
+                startIcon={<MatIcon name="content_copy" sx={{ fontSize: 15 }} />}
                 onClick={() => onCopy(prompt)}
                 sx={{
-                  minHeight: isMobile ? 48 : 34,
-                  px: isMobile ? 1.5 : 1.75,
+                  minHeight: isMobile ? 44 : 30,
+                  px: isMobile ? 1.25 : 1.25,
+                  fontSize: '0.78rem',
                   flexGrow: isMobile ? 1 : 0
                 }}
               >
@@ -808,12 +792,13 @@
                       variant="outlined"
                       color="primary"
                       size={isMobile ? 'medium' : 'small'}
-                      startIcon={<MatIcon name="send" sx={{ fontSize: 17 }} />}
+                      startIcon={<MatIcon name="send" sx={{ fontSize: 15 }} />}
                       onClick={() => onSend(prompt)}
                       disabled={!sendTargetName}
                       sx={{
-                        minHeight: isMobile ? 48 : 34,
-                        px: isMobile ? 1.5 : 1.75,
+                        minHeight: isMobile ? 44 : 30,
+                        px: isMobile ? 1.25 : 1.25,
+                        fontSize: '0.78rem',
                         flexGrow: 1,
                         whiteSpace: 'nowrap'
                       }}
@@ -825,19 +810,19 @@
               )}
             </Stack>
 
-            <Stack direction="row" spacing={0.5}>
+            <Stack direction="row" spacing={0}>
               <Tooltip title="Edit prompt">
                 <IconButton
                   onClick={() => onEdit(prompt)}
                   aria-label="Edit"
                   sx={{
                     color: 'text.secondary',
-                    minWidth: isMobile ? 48 : 34,
-                    minHeight: isMobile ? 48 : 34,
+                    minWidth: isMobile ? 44 : 30,
+                    minHeight: isMobile ? 44 : 30,
                     '&:hover': { color: 'text.primary', backgroundColor: 'rgba(255,255,255,0.06)' }
                   }}
                 >
-                  <MatIcon name="edit" sx={{ fontSize: 19 }} />
+                  <MatIcon name="edit" sx={{ fontSize: 17 }} />
                 </IconButton>
               </Tooltip>
 
@@ -847,12 +832,12 @@
                   aria-label="Delete"
                   sx={{
                     color: 'text.secondary',
-                    minWidth: isMobile ? 48 : 34,
-                    minHeight: isMobile ? 48 : 34,
+                    minWidth: isMobile ? 44 : 30,
+                    minHeight: isMobile ? 44 : 30,
                     '&:hover': { color: 'error.main', backgroundColor: 'rgba(248,113,113,0.1)' }
                   }}
                 >
-                  <MatIcon name="delete_outline" sx={{ fontSize: 19 }} />
+                  <MatIcon name="delete_outline" sx={{ fontSize: 17 }} />
                 </IconButton>
               </Tooltip>
             </Stack>
